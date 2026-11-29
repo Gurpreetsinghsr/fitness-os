@@ -332,7 +332,7 @@ export default function FitnessDashboard() {
         return result;
       };
       const records: Record<string, string>[] = [];
-      for (const match of xml.matchAll(/<Record\\b([^>]*?)\\/?\s*>/g)) records.push(attributes(match[1]));
+      for (const match of xml.matchAll(/<Record\b([^>]*?)\\/?\s*>/g)) records.push(attributes(match[1]));
       const stepTotals = new Map<string, number>();
       const weights: { measured_at: string; weight_kg: number }[] = [];
       const sleepSegments: { start: number; end: number; source: string }[] = [];
