@@ -76,6 +76,7 @@ export default function FitnessDashboard() {
   const [mobileNav, setMobileNav] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [importingHealth, setImportingHealth] = useState(false);
   const [toast, setToast] = useState("");
   const [userId, setUserId] = useState("");
   const [userLabel, setUserLabel] = useState("");
@@ -316,6 +317,103 @@ export default function FitnessDashboard() {
     }, "Private draft saved.");
     setCaptureText("");
   }
+  async function importAppleHealth(file: File) {
+    if (!userId || !file.name.toLowerCase().endsWith(".xml")) {
+      notify("Choose the export.xml file from Apple Health."); return;
+    }
+    setImportingHealth(true);
+    try {
+      const xml = await file.text();
+      const attributes = (source: string) => {
+        const result: Record<string, string> = {};
+        for (const match of source.matchAll(/([A-Za-z][A-Za-z0-9]*)="([^"]*)"/g)) {
+          result[match[1]] = match[2].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+        }
+        return result;
+      };
+      const records: Record<string, string>[] = [];
+      for (const match of xml.matchAll(/<Record\\b([^>]*?)\\/?\s*>/g)) records.push(attributes(match[1]));
+      const stepTotals = new Map<string, number>();
+      const weights: { measured_at: string; weight_kg: number }[] = [];
+      const sleepSegments: { start: number; end: number; source: string }[] = [];
+      for (const row of records) {
+        const type = row.type ?? "";
+        const start = row.startDate ? new Date(row.startDate) : null;
+        const end = row.endDate ? new Date(row.endDate) : start;
+        if (!start || Number.isNaN(start.getTime()) || !end || Number.isNaN(end.getTime())) continue;
+        if (type === "HKQuantityTypeIdentifierStepCount") {
+          const value = Number(row.value);
+          if (Number.isFinite(value) && value >= 0) {
+            const date = localDate(start);
+            stepTotals.set(date, (stepTotals.get(date) ?? 0) + value);
+          }
+        } else if (type === "HKQuantityTypeIdentifierBodyMass") {
+          const value = Number(row.value);
+          if (Number.isFinite(value) && value > 0) {
+            const unit = (row.unit ?? "kg").toLowerCase();
+            const kg = unit === "lb" || unit === "lbs" ? value * 0.45359237 : unit === "g" ? value / 1000 : value;
+            weights.push({ measured_at: start.toISOString(), weight_kg: Number(kg.toFixed(2)) });
+          }
+        } else if (type === "HKCategoryTypeIdentifierSleepAnalysis" && (row.value ?? "").includes("Asleep")) {
+          sleepSegments.push({ start: start.getTime(), end: end.getTime(), source: row.sourceName ?? "" });
+        }
+      }
+      const { data: existingSteps, error: stepReadError } = await supabase.from("step_logs").select("log_date").in("log_date", [...stepTotals.keys()]);
+      if (stepReadError) throw stepReadError;
+      const existingStepDates = new Set((existingSteps ?? []).map((row: { log_date: string }) => row.log_date));
+      const stepRows = [...stepTotals.entries()].filter(([date]) => !existingStepDates.has(date)).map(([log_date, total]) => ({
+        user_id: userId, log_date, steps: Math.round(total), source: "apple_health_export"
+      }));
+      if (stepRows.length) {
+        const { error } = await supabase.from("step_logs").upsert(stepRows, { onConflict: "user_id,log_date" });
+        if (error) throw error;
+      }
+      let weightAdded = 0;
+      if (weights.length) {
+        const min = new Date(Math.min(...weights.map((row) => new Date(row.measured_at).getTime()))).toISOString();
+        const max = new Date(Math.max(...weights.map((row) => new Date(row.measured_at).getTime()))).toISOString();
+        const { data: existing, error } = await supabase.from("body_measurements").select("measured_at").gte("measured_at", min).lte("measured_at", max);
+        if (error) throw error;
+        const timestamps = new Set((existing ?? []).map((row: { measured_at: string }) => new Date(row.measured_at).getTime()));
+        const rows = weights.filter((row) => !timestamps.has(new Date(row.measured_at).getTime())).map((row) => ({ user_id: userId, ...row, notes: "Imported from Apple Health export" }));
+        if (rows.length) {
+          const { error: insertError } = await supabase.from("body_measurements").insert(rows);
+          if (insertError) throw insertError;
+          weightAdded = rows.length;
+        }
+      }
+      sleepSegments.sort((a, b) => a.start - b.start);
+      const sleepGroups: { start: number; end: number; source: string }[] = [];
+      for (const segment of sleepSegments) {
+        const last = sleepGroups[sleepGroups.length - 1];
+        if (last && last.source === segment.source && segment.start - last.end <= 30 * 60 * 1000) last.end = Math.max(last.end, segment.end);
+        else sleepGroups.push({ ...segment });
+      }
+      let sleepAdded = 0;
+      if (sleepGroups.length) {
+        const min = new Date(Math.min(...sleepGroups.map((row) => row.end))).toISOString();
+        const max = new Date(Math.max(...sleepGroups.map((row) => row.end))).toISOString();
+        const { data: existing, error } = await supabase.from("sleep_logs").select("ended_at").gte("ended_at", min).lte("ended_at", max);
+        if (error) throw error;
+        const timestamps = new Set((existing ?? []).map((row: { ended_at: string }) => new Date(row.ended_at).getTime()));
+        const rows = sleepGroups.filter((row) => row.end > row.start && !timestamps.has(row.end)).map((row) => ({
+          user_id: userId, started_at: new Date(row.start).toISOString(), ended_at: new Date(row.end).toISOString(),
+          notes: "Imported from Apple Health export"
+        }));
+        if (rows.length) {
+          const { error: insertError } = await supabase.from("sleep_logs").insert(rows);
+          if (insertError) throw insertError;
+          sleepAdded = rows.length;
+        }
+      }
+      await loadData();
+      notify(`Apple Health import complete: ${stepRows.length} step days, ${weightAdded} weight records, ${sleepAdded} sleep sessions added.`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Apple Health XML could not be imported.");
+    } finally {
+      setImportingHealth(false);
+    }
+  }
   async function signOut() {
     await supabase.auth.signOut();
     window.location.replace("/login");
@@ -399,7 +497,7 @@ export default function FitnessDashboard() {
         </div>}
         {tab === "Settings" && <div className="space-y-5">
           <section className={panelClass}><PanelTitle title="Profile & daily targets" detail="These settings drive your dashboard progress bars. Leave a field empty when you do not have a target."/><form onSubmit={saveSettings} className="space-y-5"><div><div className="mb-3 text-xs font-semibold tracking-wider text-[#b8f36b]">PROFILE</div><div className="grid gap-3 sm:grid-cols-2"><Field label="Display name" value={profileForm.display_name} onChange={(e) => setProfileForm({ ...profileForm, display_name: e.target.value })}/><Field label="Date of birth" type="date" value={profileForm.birth_date} onChange={(e) => setProfileForm({ ...profileForm, birth_date: e.target.value })}/><Field label="Height (cm)" type="number" min="50" max="250" step="0.1" value={profileForm.height_cm} onChange={(e) => setProfileForm({ ...profileForm, height_cm: e.target.value })}/><SelectField label="Sex (optional)" value={profileForm.sex} onChange={(e) => setProfileForm({ ...profileForm, sex: e.target.value })}><option value="">Prefer not to say</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></SelectField><SelectField label="Activity level (optional)" value={profileForm.activity_level} onChange={(e) => setProfileForm({ ...profileForm, activity_level: e.target.value })}><option value="">Not set</option><option value="sedentary">Sedentary</option><option value="light">Light</option><option value="moderate">Moderate</option><option value="active">Active</option><option value="very_active">Very active</option></SelectField></div></div><div className="border-t border-[#24312b] pt-5"><div className="mb-3 text-xs font-semibold tracking-wider text-[#b8f36b]">DAILY TARGETS</div><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><Field label="Calories (kcal)" type="number" min="0" value={targetForm.calorie_target} onChange={(e) => setTargetForm({ ...targetForm, calorie_target: e.target.value })}/><Field label="Protein (g)" type="number" min="0" step="0.1" value={targetForm.protein_g} onChange={(e) => setTargetForm({ ...targetForm, protein_g: e.target.value })}/><Field label="Carbs (g)" type="number" min="0" step="0.1" value={targetForm.carbs_g} onChange={(e) => setTargetForm({ ...targetForm, carbs_g: e.target.value })}/><Field label="Fat (g)" type="number" min="0" step="0.1" value={targetForm.fat_g} onChange={(e) => setTargetForm({ ...targetForm, fat_g: e.target.value })}/><Field label="Water (ml)" type="number" min="0" value={targetForm.water_ml} onChange={(e) => setTargetForm({ ...targetForm, water_ml: e.target.value })}/><Field label="Steps" type="number" min="0" value={targetForm.steps} onChange={(e) => setTargetForm({ ...targetForm, steps: e.target.value })}/><Field label="Sleep (minutes)" type="number" min="0" value={targetForm.sleep_minutes} onChange={(e) => setTargetForm({ ...targetForm, sleep_minutes: e.target.value })}/></div></div><button disabled={saving} className="rounded-xl bg-[#b8f36b] px-5 py-3 text-sm font-semibold text-[#10160d] disabled:opacity-50">Save settings</button></form></section>
-          <section className={panelClass}><div className="flex items-start gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#1d2b22] text-[#b8f36b]"><Smartphone/></div><div><h2 className="font-semibold">Add Fitness OS to your iPhone</h2><p className="mt-1 text-xs leading-5 text-[#87958d]">Install this website on your iPhone Home Screen so it opens like an app, without needing to search for the link every time.</p></div></div><ol className="mt-5 space-y-3 text-sm text-[#c7d0ca]"><li className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#26362c] text-xs text-[#b8f36b]">1</span><span>Open Fitness OS in <b>Safari</b> on your iPhone.</span></li><li className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#26362c] text-xs text-[#b8f36b]">2</span><span>Tap the <b>Share</b> icon in Safari.</span></li><li className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#26362c] text-xs text-[#b8f36b]">3</span><span>Choose <b>Add to Home Screen</b>, enable <b>Open as Web App</b> if shown, then tap <b>Add</b>.</span></li></ol><div className="mt-5 rounded-xl border border-[#304036] bg-[#0d1311] p-4"><div className="flex items-center gap-2 text-sm font-medium"><Apple size={17} className="text-[#b8f36b]"/> Apple Health connection</div><p className="mt-2 text-xs leading-5 text-[#87958d]">This install gives you an iPhone app shortcut. Automatic Apple Health syncing requires a native iOS HealthKit companion or bridge; a Safari web app cannot request HealthKit permissions directly. For now, enter readings here manually. Apple Health sync is a separate planned integration.</p></div></section>
+          <section className={panelClass}><div className="flex items-start gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#1d2b22] text-[#b8f36b]"><Smartphone/></div><div><h2 className="font-semibold">Add Fitness OS to your iPhone</h2><p className="mt-1 text-xs leading-5 text-[#87958d]">Install this website on your iPhone Home Screen so it opens like an app, without needing to search for the link every time.</p></div></div><ol className="mt-5 space-y-3 text-sm text-[#c7d0ca]"><li className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#26362c] text-xs text-[#b8f36b]">1</span><span>Open Fitness OS in <b>Safari</b> on your iPhone.</span></li><li className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#26362c] text-xs text-[#b8f36b]">2</span><span>Tap the <b>Share</b> icon in Safari.</span></li><li className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#26362c] text-xs text-[#b8f36b]">3</span><span>Choose <b>Add to Home Screen</b>, enable <b>Open as Web App</b> if shown, then tap <b>Add</b>.</span></li></ol><div className="mt-5 rounded-xl border border-[#304036] bg-[#0d1311] p-4"><div className="flex items-center gap-2 text-sm font-medium"><Apple size={17} className="text-[#b8f36b]"/> Apple Health connection</div><p className="mt-2 text-xs leading-5 text-[#87958d]">A Safari web app cannot request HealthKit permissions directly. You can import an Apple Health export here. On iPhone: open Health → profile picture → Export All Health Data. Extract the ZIP in Files, then select export.xml below. Imported steps, weight and sleep records are matched against existing dates/timestamps to avoid duplicates.</p><label className="mt-4 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#304036] px-4 py-2.5 text-xs font-semibold text-[#b8f36b] hover:border-[#b8f36b]"><Apple size={15}/>{importingHealth ? "Importing Apple Health…" : "Choose Apple Health export.xml"}<input type="file" accept=".xml,text/xml,application/xml" className="hidden" disabled={importingHealth} onChange={(event) => { const file = event.target.files?.[0]; if (file) void importAppleHealth(file); event.currentTarget.value = ""; }}/></label></div></section>
           <section className={panelClass}><PanelTitle title="Account & privacy" detail="Your records are scoped to your signed-in account by Supabase Row Level Security."/><div className="flex flex-wrap items-center justify-between gap-3"><div className="text-sm">{userLabel || "Signed-in account"}</div><button onClick={signOut} className="rounded-xl border border-[#304036] px-4 py-2.5 text-xs hover:border-[#b8f36b]">Sign out</button></div></section>
         </div>}
         </>
