@@ -1,0 +1,8 @@
+@import "tailwindcss";
+
+:root { color-scheme: dark; --bg:#090d0c; --panel:#111816; --line:#24312b; --muted:#87958d; --green:#b8f36b; }
+* { box-sizing:border-box; }
+html,body { min-height:100%; }
+body { margin:0; background:var(--bg); color:#f3f7f3; font-family:Arial,Helvetica,sans-serif; }
+button,input { font:inherit; }
+::selection { background:#b8f36b55; }
