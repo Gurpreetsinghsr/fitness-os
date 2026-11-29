@@ -6,3 +6,53 @@ html,body { min-height:100%; }
 body { margin:0; background:var(--bg); color:#f3f7f3; font-family:Arial,Helvetica,sans-serif; }
 button,input { font:inherit; }
 ::selection { background:#b8f36b55; }
+
+
+/* Preview-only visual identity. Applied only to Vercel's dev branch. */
+.dev-preview-theme {
+  --bg: #0d0b18;
+  --panel: #171326;
+  --line: #352b52;
+  --muted: #a69bbc;
+  --green: #c4a7ff;
+  background: var(--bg);
+}
+.dev-environment-banner {
+  position: sticky;
+  top: 0;
+  z-index: 80;
+  padding: 7px 12px;
+  border-bottom: 1px solid #59417f;
+  background: linear-gradient(90deg, #312050, #211a3b);
+  color: #e6d8ff;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .16em;
+}
+.dev-preview-theme aside {
+  background: #100d1c !important;
+  border-color: #352b52 !important;
+}
+.dev-preview-theme header {
+  border-color: #352b52 !important;
+}
+.dev-preview-theme [class*="bg-[#111816]"],
+.dev-preview-theme [class*="bg-[#0d1311]"],
+.dev-preview-theme [class*="bg-[#17211c]"] {
+  background-color: #171326 !important;
+}
+.dev-preview-theme [class*="bg-[#b8f36b]"] {
+  background-color: #c4a7ff !important;
+  color: #130d21 !important;
+}
+.dev-preview-theme [class*="text-[#b8f36b]"] {
+  color: #d3bdff !important;
+}
+.dev-preview-theme [class*="border-[#24312b]"],
+.dev-preview-theme [class*="border-[#304036]"] {
+  border-color: #352b52 !important;
+}
+.dev-preview-theme ::selection {
+  background: #c4a7ff66;
+}
