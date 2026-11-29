@@ -1,0 +1,10 @@
+{
+  "name": "Fitness OS",
+  "short_name": "Fitness OS",
+  "description": "Personal fitness dashboard",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d0c",
+  "theme_color": "#090d0c",
+  "icons": []
+}
