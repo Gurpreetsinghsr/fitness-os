@@ -12,6 +12,11 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = { themeColor: "#090d0c", width: "device-width", initialScale: 1 };
 
+const isDevBranchPreview = process.env.VERCEL_ENV === "preview" && process.env.VERCEL_GIT_COMMIT_REF === "dev";
+
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="en"><body>{children}</body></html>;
+  return <html lang="en"><body className={isDevBranchPreview ? "dev-preview-theme" : undefined}>
+    {isDevBranchPreview && <div className="dev-environment-banner">DEV ENVIRONMENT · INTERNAL PREVIEW · NOT PRODUCTION</div>}
+    {children}
+  </body></html>;
 }
